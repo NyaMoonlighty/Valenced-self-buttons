@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "name": "My Plugin Repository",
+  "description": "Example plugin repository from the Valenced plugin template.",
+  "plugins": {
+    "my.botbutton": {
+      "name": "Bot Button",
+      "description": "Кнопки от своего бота: /bottoken и /button",
+      "author": "me",
+      "channels": {
+        "latest": "1.0.4"
+      },
+      "versions": {
+        "1.0.4": {
+          "url": "https://nyamoonlighty.github.io/Valenced-self-buttons/pool/my.botbutton@1.0.4.zip",
+          "sha256": "a6ebb3294c0a8a5cc6448e473ab4925a1edf71aedc7c88dc1b07bc0d28a6d7ec",
+          "size": 2187,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            },
+            "dev.cocobo1.command-lib": {
+              "version": ">=2"
+            }
+          }
+        }
+      }
+    }
+  }
+}
