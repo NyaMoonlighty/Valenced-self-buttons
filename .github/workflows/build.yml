@@ -1,0 +1,161 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    if: github.ref_name != 'gh-pages'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: oven-sh/setup-bun@v2
+      - name: Build plugin
+        run: |
+          git clone --depth 1 https://github.com/Valenced/valenced-plugin-template t
+          cd t
+          rm -rf plugins/* themes/*
+          mkdir -p plugins/bot-button/js
+          echo '{"extends":"../../tsconfig.base.json"}' > plugins/bot-button/tsconfig.json
+
+          cat > plugins/bot-button/manifest.json <<'JSON'
+          {
+            "format": 1,
+            "id": "my.botbutton",
+            "name": "Bot Button",
+            "description": "Кнопки от своего бота: /bottoken и /button",
+            "author": "me",
+            "version": "1.0.${{ github.run_number }}",
+            "dependencies": {
+              "valenced.api": { "version": ">=1 <2" },
+              "discord": { "version": "*" },
+              "dev.cocobo1.command-lib": { "version": ">=2" }
+            },
+            "dist": { "script": "index.js" }
+          }
+          JSON
+
+          cat > plugins/bot-button/js/index.ts <<'TS'
+          const API = 'https://discord.com/api/v10'
+          let ws: any, beat: any, retry: any
+          let alive = false
+          let token = ''
+
+          function call(path: string, body: object) {
+            return fetch(API + path, {
+              method: 'POST',
+              headers: {
+                Authorization: 'Bot ' + token,
+                'Content-Type': 'application/json',
+                'User-Agent': 'DiscordBot (https://github.com, 1.0)',
+              },
+              body: JSON.stringify(body),
+            })
+          }
+
+          function disconnect() {
+            clearInterval(beat)
+            clearTimeout(retry)
+            if (ws) {
+              ws.onclose = null
+              ws.close()
+              ws = null
+            }
+          }
+
+          function connect() {
+            disconnect()
+            if (!alive || !token) return
+            let seq: number | null = null
+            ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json')
+            ws.onmessage = (e: any) => {
+              const m = JSON.parse(e.data)
+              if (m.s) seq = m.s
+              if (m.op === 10) {
+                beat = setInterval(() => ws.send(JSON.stringify({ op: 1, d: seq })), m.d.heartbeat_interval)
+                ws.send(JSON.stringify({ op: 2, d: { token, intents: 0, properties: { os: 'android', browser: 'plugin', device: 'plugin' } } }))
+              }
+              if (m.op === 7 || m.op === 9) ws.close()
+              if (m.t === 'INTERACTION_CREATE') {
+                const id: string = m.d.data?.custom_id ?? ''
+                if (id.startsWith('b:')) {
+                  call(`/interactions/${m.d.id}/${m.d.token}/callback`, { type: 4, data: { content: id.slice(2), flags: 64 } })
+                }
+              }
+            }
+            ws.onclose = (e: any) => {
+              clearInterval(beat)
+              if (alive && e.code !== 4004) retry = setTimeout(connect, 5000)
+            }
+          }
+
+          export default plugin<any>({
+            jsonStorage: { load: true, default: { token: '' } },
+            start({ commands, jsonStorage, cleanup }: any) {
+              alive = true
+              token = jsonStorage.cache?.token ?? ''
+              connect()
+
+              const say = (ctx: any, text: string) => commands.modules.messageUtil.sendBotMessage(ctx.channel.id, text)
+              const opt = (name: string, description: string, required = false) => ({ name, description, required, type: 3 })
+
+              cleanup(commands.commands.registerCommand({
+                name: 'bottoken',
+                description: 'Сохранить токен бота',
+                options: [opt('token', 'Токен', true)],
+                execute: async (args: any[], ctx: any) => {
+                  token = args[0].value.trim()
+                  await jsonStorage.set({ token })
+                  connect()
+                  say(ctx, 'Токен сохранён.')
+                },
+              } as any))
+
+              cleanup(commands.commands.registerCommand({
+                name: 'button',
+                description: 'Отправить кнопку от бота',
+                options: [
+                  opt('text', 'Текст эмбеда', true),
+                  opt('label', 'Надпись на кнопке', true),
+                  opt('url', 'Ссылка (для кнопки-ссылки)'),
+                  opt('reply', 'Ответ при нажатии (если без ссылки)'),
+                ],
+                execute: async (args: any[], ctx: any) => {
+                  if (!token) return say(ctx, 'Сначала /bottoken')
+                  const get = (n: string) => args.find(a => a.name === n)?.value
+                  const url = get('url')
+                  const button = url
+                    ? { type: 2, style: 5, label: get('label'), url }
+                    : { type: 2, style: 1, label: get('label'), custom_id: ('b:' + (get('reply') ?? 'Нажато!')).slice(0, 100) }
+                  const res = await call(`/channels/${ctx.channel.id}/messages`, {
+                    embeds: [{ description: get('text'), color: 0x5865f2 }],
+                    components: [{ type: 1, components: [button] }],
+                  })
+                  if (!res.ok) say(ctx, `Ошибка ${res.status}: ${await res.text()}`)
+                },
+              } as any))
+            },
+            stop() {
+              alive = false
+              disconnect()
+            },
+          })
+          TS
+
+          bun install
+          bun run build bot-button
+          mkdir -p site/pool
+          cp plugins/bot-button/manifest.json plugins/bot-button/build/js/index.js site/pool/
+          (cd site/pool && zip "my.botbutton@1.0.${{ github.run_number }}.zip" manifest.json index.js && rm manifest.json index.js)
+          REPO="${GITHUB_REPOSITORY#*/}"
+          bun run generate-index --dist site/pool --base-url "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/$REPO/pool" --out site/index.json
+
+      - name: Publish
+        run: |
+          cd t/site
+          git init -b gh-pages
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add .
+          git commit -m publish
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages
