@@ -70,7 +70,9 @@ jobs:
             if (!alive || !token) return
             let seq: number | null = null
             state = 'подключается'
-            ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json')
+            ws = new (WebSocket as any)('wss://gateway.discord.gg/?v=10&encoding=json', null, {
+              headers: { 'User-Agent': 'DiscordBot (https://github.com, 1.0)' },
+            })
             ws.onmessage = (e: any) => {
               const m = JSON.parse(e.data)
               if (m.s) seq = m.s
