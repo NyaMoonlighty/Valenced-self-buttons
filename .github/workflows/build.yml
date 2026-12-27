@@ -40,6 +40,8 @@ jobs:
           let ws: any, beat: any, retry: any
           let alive = false
           let token = ''
+          let state = 'не подключён'
+          let last = 'нажатий не было'
 
           function call(path: string, body: object) {
             return fetch(API + path, {
@@ -67,10 +69,12 @@ jobs:
             disconnect()
             if (!alive || !token) return
             let seq: number | null = null
+            state = 'подключается'
             ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json')
             ws.onmessage = (e: any) => {
               const m = JSON.parse(e.data)
               if (m.s) seq = m.s
+              if (m.t === 'READY') state = 'онлайн: ' + m.d.user.username
               if (m.op === 10) {
                 beat = setInterval(() => ws.send(JSON.stringify({ op: 1, d: seq })), m.d.heartbeat_interval)
                 ws.send(JSON.stringify({ op: 2, d: { token, intents: 0, properties: { os: 'android', browser: 'plugin', device: 'plugin' } } }))
@@ -79,12 +83,16 @@ jobs:
               if (m.t === 'INTERACTION_CREATE') {
                 const id: string = m.d.data?.custom_id ?? ''
                 if (id.startsWith('b:')) {
+                  last = 'нажатие получено'
                   call(`/interactions/${m.d.id}/${m.d.token}/callback`, { type: 4, data: { content: id.slice(2), flags: 64 } })
+                    .then(async r => { last = r.ok ? 'ответ отправлен' : `ошибка ответа ${r.status}: ${await r.text()}` })
+                    .catch(e => { last = 'ошибка сети: ' + e })
                 }
               }
             }
             ws.onclose = (e: any) => {
               clearInterval(beat)
+              state = `отключён, код ${e.code} ${e.reason ?? ''}`
               if (alive && e.code !== 4004) retry = setTimeout(connect, 5000)
             }
           }
@@ -112,11 +120,21 @@ jobs:
               } as any))
 
               cleanup(commands.commands.registerCommand({
+                name: 'botstatus',
+                description: 'Состояние бота',
+                options: [],
+                execute: (_: any[], ctx: any) => {
+                  say(ctx, `Шлюз: ${state}\nКнопки: ${last}`)
+                  if (!state.startsWith('онлайн')) connect()
+                },
+              } as any))
+
+              cleanup(commands.commands.registerCommand({
                 name: 'button',
                 description: 'Отправить кнопку от бота',
                 options: [
-                  opt('text', 'Текст эмбеда', true),
                   opt('label', 'Надпись на кнопке', true),
+                  opt('text', 'Текст эмбеда (пусто = без эмбеда)'),
                   opt('url', 'Ссылка (для кнопки-ссылки)'),
                   opt('reply', 'Ответ при нажатии (если без ссылки)'),
                 ],
@@ -128,7 +146,7 @@ jobs:
                     ? { type: 2, style: 5, label: get('label'), url }
                     : { type: 2, style: 1, label: get('label'), custom_id: ('b:' + (get('reply') ?? 'Нажато!')).slice(0, 100) }
                   const res = await call(`/channels/${ctx.channel.id}/messages`, {
-                    embeds: [{ description: get('text'), color: 0x5865f2 }],
+                    embeds: get('text') ? [{ description: get('text'), color: 0x5865f2 }] : [],
                     components: [{ type: 1, components: [button] }],
                   })
                   if (!res.ok) say(ctx, `Ошибка ${res.status}: ${await res.text()}`)
